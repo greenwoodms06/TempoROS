@@ -2,14 +2,14 @@
   "5.9": {
     "artifact": "rclcpp",
     "release": {
-      "Linux": "v0.14",
-      "Mac": "v0.14.1",
-      "Windows": "v0.16"
+      "Linux": "v0.20",
+      "Mac": "v0.20",
+      "Windows": "v0.20"
     },
     "md5_hashes": {
-      "Linux": "415083c61fb0320d2c498245ec7ac007",
-      "Mac": "e6b0c469516c0cac9cac72b6b0156c46",
-      "Windows": "84240215dce5456056a47d2beb245c2d"
+      "Linux": "52aca3d296eb3293bd745e14fd62deec",
+      "Mac": "bc00b4181f28851b89303ba9770300ab",
+      "Windows": "7cb7700f7654b05384cc3d554c464659"
     }
   }
 }

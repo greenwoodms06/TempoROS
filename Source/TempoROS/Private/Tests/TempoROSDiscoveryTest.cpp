@@ -7,10 +7,10 @@
 
 #include "rcl/context.h"
 #include "rcl/init_options.h"
-#include "rcl/localhost.h"
+#include "rcl/discovery_options.h"
 #include "rclcpp/contexts/default_context.hpp"
 
-// The discovery range setting reaches the middleware. Two checks: the value InitROS writes to ROS_LOCALHOST_ONLY, for
+// The discovery range setting reaches the middleware. Two checks: the value InitROS writes to ROS_AUTOMATIC_DISCOVERY_RANGE, for
 // both values of the setting (a pure function, no ROS involved); and the live context the module built at startup
 // agrees with the current setting, both the variable rcl reads and what rcl_init resolved into the global context.
 // It never re-inits ROS: shutting rclcpp down mid-run leaves every node already made (RealisticSensorsROS keeps one
@@ -25,8 +25,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoROSDiscoveryRangeTest,
 bool FTempoROSDiscoveryRangeTest::RunTest(const FString& Parameters)
 {
 	// What InitROS writes for each value.
-	TestEqual(TEXT("Localhost: ROS_LOCALHOST_ONLY value"), FString(FTempoROSModule::LocalhostOnlyEnvValue(EROSDiscoveryRange::Localhost)), FString(TEXT("1")));
-	TestEqual(TEXT("Subnet: ROS_LOCALHOST_ONLY value"), FString(FTempoROSModule::LocalhostOnlyEnvValue(EROSDiscoveryRange::Subnet)), FString(TEXT("0")));
+	TestEqual(TEXT("Localhost: ROS_AUTOMATIC_DISCOVERY_RANGE value"), FString(FTempoROSModule::DiscoveryRangeEnvValue(EROSDiscoveryRange::Localhost)), FString(TEXT("LOCALHOST")));
+	TestEqual(TEXT("Subnet: ROS_AUTOMATIC_DISCOVERY_RANGE value"), FString(FTempoROSModule::DiscoveryRangeEnvValue(EROSDiscoveryRange::Subnet)), FString(TEXT("SUBNET")));
 
 	// The live context agrees with the current setting.
 	if (!TestTrue(TEXT("ROS is initialized"), FTempoROSModule::IsROSInitialized()))
@@ -35,12 +35,12 @@ bool FTempoROSDiscoveryRangeTest::RunTest(const FString& Parameters)
 	}
 	const EROSDiscoveryRange Range = GetDefault<UTempoROSSettings>()->GetROSDiscoveryRange();
 	const FString Name = Range == EROSDiscoveryRange::Localhost ? TEXT("Localhost") : TEXT("Subnet");
-	const rmw_localhost_only_t Expected = Range == EROSDiscoveryRange::Localhost ? RMW_LOCALHOST_ONLY_ENABLED : RMW_LOCALHOST_ONLY_DISABLED;
+	const rmw_automatic_discovery_range_t Expected = Range == EROSDiscoveryRange::Localhost ? RMW_AUTOMATIC_DISCOVERY_RANGE_LOCALHOST : RMW_AUTOMATIC_DISCOVERY_RANGE_SUBNET;
 
-	// The environment variable, read the way rcl reads it (ROS_LOCALHOST_ONLY: the bundled rclcpp is Humble).
-	rmw_localhost_only_t FromEnvironment = RMW_LOCALHOST_ONLY_DEFAULT;
-	TestEqual(FString::Printf(TEXT("%s: rcl_get_localhost_only succeeds"), *Name), static_cast<int32>(rcl_get_localhost_only(&FromEnvironment)), static_cast<int32>(RCL_RET_OK));
-	TestEqual(FString::Printf(TEXT("%s: ROS_LOCALHOST_ONLY as configured"), *Name), static_cast<int32>(FromEnvironment), static_cast<int32>(Expected));
+	// The environment variable, read the way rcl reads it.
+	rmw_discovery_options_t FromEnvironment = rmw_get_zero_initialized_discovery_options();
+	TestEqual(FString::Printf(TEXT("%s: rcl_get_automatic_discovery_range succeeds"), *Name), static_cast<int32>(rcl_get_automatic_discovery_range(&FromEnvironment)), static_cast<int32>(RCL_RET_OK));
+	TestEqual(FString::Printf(TEXT("%s: ROS_AUTOMATIC_DISCOVERY_RANGE as configured"), *Name), static_cast<int32>(FromEnvironment.automatic_discovery_range), static_cast<int32>(Expected));
 
 	// What rcl_init resolved into the global context from that variable.
 	const std::shared_ptr<rcl_context_t> Context = rclcpp::contexts::get_global_default_context()->get_rcl_context();
@@ -54,7 +54,7 @@ bool FTempoROSDiscoveryRangeTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	TestEqual(FString::Printf(TEXT("%s: context localhost_only as configured"), *Name), static_cast<int32>(RMWInitOptions->localhost_only), static_cast<int32>(Expected));
+	TestEqual(FString::Printf(TEXT("%s: context discovery range as configured"), *Name), static_cast<int32>(RMWInitOptions->discovery_options.automatic_discovery_range), static_cast<int32>(Expected));
 
 	return true;
 }

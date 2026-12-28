@@ -21,9 +21,8 @@ public:
 	// log) when rclcpp::init failed or rclcpp::ok() throws.
 	static bool IsROSInitialized();
 
-	// The value InitROS gives ROS_LOCALHOST_ONLY for a discovery range: "1" (this machine only) for Localhost,
-	// "0" (the network) for Subnet.
-	static const TCHAR* LocalhostOnlyEnvValue(EROSDiscoveryRange Range);
+	// The value InitROS gives ROS_AUTOMATIC_DISCOVERY_RANGE for a discovery range: LOCALHOST (this machine only) or SUBNET.
+	static const TCHAR* DiscoveryRangeEnvValue(EROSDiscoveryRange Range);
 
 private:
 	void InitROS();

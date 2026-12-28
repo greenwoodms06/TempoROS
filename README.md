@@ -5,12 +5,25 @@ This plugin was written by Tempo Simulation, LLC, and is free for anyone to use 
 
 `TempoROS`, unlike other Tempo plugins, is a standalone unit. **You can use `TempoROS` even if you are not using other `Tempo` plugins in your project.**
 
+> [!IMPORTANT]
+> **`TempoROS` is a standalone plugin, not part of `Tempo`.** Add it to your own project's
+> `Plugins` folder (see [Standalone Setup](#standalone-setup)) whether or not you use the other
+> `Tempo` plugins. Once it is there, Unreal enables it like any other project plugin — there is
+> nothing extra to switch on.
+>
+> If you **do** use the rest of `Tempo`, the plugin that bridges the two —
+> [`TempoROSBridge`](#temporosbridge) — ships with `Tempo` and **must be enabled explicitly**,
+> because `Tempo` does not assume you want ROS.
+>
+> Compatibility is guaranteed between `TempoROS` `main` and `Tempo` `main`, and is verified in
+> `Tempo`'s CI. Older release branches of one are not tested against the other.
+
 Have a question? Find us on [![Discord](https://img.shields.io/badge/Discord-Join%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/bKa2hnGYnw)
 
 ## Compatibility
 - Linux (Ubuntu 22.04 and 24.04), MacOS (13.0 "Ventura" or newer, Apple silicon only), Windows 10 and 11
-- Unreal Engine 5.6, 5.7, and 5.8
-- ROS 2 [humble](https://docs.ros.org/en/humble/index.html)
+- Unreal Engine 5.9
+- ROS 2 [Jazzy](https://docs.ros.org/en/jazzy/index.html)
 
 ## Prerequisites
 - Linux:
@@ -30,8 +43,8 @@ Have a question? Find us on [![Discord](https://img.shields.io/badge/Discord-Joi
 
 ## Quick Start
 ### Standalone Setup
-> [!Warning]
-> Skip this if you are using `TempoROS` as part of the rest of `Tempo`. `TempoROS` is a submodule of `Tempo`, and `Tempo`'s `Setup.sh` will call `TempoROS`'s `Setup.sh`.
+> [!Note]
+> These steps are the same whether or not you use the other `Tempo` plugins. `TempoROS` is **not** a submodule of `Tempo` — add it to your project alongside `Tempo`, not inside it.
 - Clone `TempoROS`. From your project's Plugins directory:
   - If you **are** using git to track your Unreal project: `git submodule add https://github.com/tempo-sim/TempoROS.git`
   - If you **are not** using git to track your Unreal project: `git clone https://github.com/tempo-sim/TempoROS.git`
@@ -45,7 +58,15 @@ If you run `Setup.sh` again it shouldn't do anything. However you can always for
 Of course, `TempoROS` can connect to your local ROS installation. For quick CLI debugging, it also comes with its own minimal ROS environment. You can run `source ./Scripts/ROSEnv.sh` to activate it. Then you can use `ros2 topic list`, `ros2 topic echo`, etc.
 
 ### TempoROSBridge
-If you enable `TempoROS` in a project where you **are** using the other Tempo plugins you should also enable [TempoROSBridge](https://github.com/tempo-sim/Tempo/tree/release/TempoROSBridge), `Tempo`'s plugin to adapt its existing API to ROS.
+If you use `TempoROS` in a project where you **are** also using the other Tempo plugins, enable [TempoROSBridge](https://github.com/tempo-sim/Tempo/tree/release/TempoROSBridge), `Tempo`'s plugin to adapt its existing API to ROS.
+
+Unlike `TempoROS`, `TempoROSBridge` is **opt-in**: its descriptor sets `"EnabledByDefault": false`, so you must add it to the `"Plugins"` array of your `.uproject` yourself.
+
+```json
+{ "Name": "TempoROSBridge", "Enabled": true }
+```
+
+Enabling it without `TempoROS` present in your project is a build error naming `TempoROS`, not a silent failure.
 
 ### Enable Exceptions
 You must enable exceptions for any module that depends on `TempoROS` or `rclcpp` by adding `bEnableExceptions = true;` to its `Build.cs` file.
@@ -83,7 +104,7 @@ Using `TempoROS` from Blueprint is also straightforward. This Blueprint is equiv
 
 `TempoROS`'s design was challenging to implement for several reasons:
 - `rclcpp` relies on several assumptions about the layout of a C++ codebase and locations of compiled libraries, so `TempoROS` attempts to satisfy those assumptions in the Unreal project's environment, including by organizing generated code in just the right way and setting several environment variables to help `rclcpp` find the libraries it needs during compilation, linking, and runtime.
-- `rclcpp` has a large number of [third party dependencies](https://raw.githubusercontent.com/ros2/ros2/humble/ros2.repos), several of which are also dependencies of Unreal. To avoid compatibility issues when combining the two systems, `TempoROS` uses a custom build of `rclcpp` linked against Unreal's third party libraries.
+- `rclcpp` has a large number of [third party dependencies](https://raw.githubusercontent.com/ros2/ros2/jazzy/ros2.repos), several of which are also dependencies of Unreal. To avoid compatibility issues when combining the two systems, `TempoROS` uses a custom build of `rclcpp` linked against Unreal's third party libraries.
 - `rclcpp` uses C++ features that are not enabled by default in Unreal C++ projects, including exceptions and RTTI (`dynamic_cast` and `type_id`). To resolve the former, users must enable exceptions in modules that depend on `TempoROS` (see Project Requirements). For the latter, `TempoROS` uses a modified `rclcpp` with any uses of RTTI from header files removed.
 
 ## User Guide
@@ -195,6 +216,8 @@ On Windows, you must add a few private preprocessor definitions to the `Build.cs
 ```
 if (Target.Platform == UnrealTargetPlatform.Win64)
 {
+    PrivateDefinitions.Add("ROSIDL_GENERATOR_C_BUILDING_DLL_<custom_package_name_or_module_name_snake_case>=1");
+    PrivateDefinitions.Add("ROSIDL_GENERATOR_CPP_BUILDING_DLL_<custom_package_name_or_module_name_snake_case>=1");
     PrivateDefinitions.Add("ROSIDL_TYPESUPPORT_FASTRTPS_CPP_BUILDING_DLL_<custom_package_name_or_module_name_snake_case>=1");
     PrivateDefinitions.Add("ROSIDL_TYPESUPPORT_CPP_BUILDING_DLL=1");
     PrivateDefinitions.Add("ROSIDL_TYPESUPPORT_INTROSPECTION_CPP_BUILDING_DLL=1");
@@ -205,7 +228,7 @@ if (Target.Platform == UnrealTargetPlatform.Win64)
 The `/clock` topic is special in ROS because it is the only topic for which there may only be one publisher. `TempoROS` includes a `UTempoROSClockServer` subsystem, which will automatically be created and will publish the simulation time to the `/clock` channel every frame. You don't have to do anything to enable this, but be sure not to publish anything on the `/clock` channel yourself. If something else in your ROS graph is the time authority (for example, another simulator publishing to `/clock`), you can disable the clock server by unchecking `Publish Clock` in the TempoROS plugin settings.
 
 ### Discovery Range
-By default `TempoROS` discovers and is discovered by ROS nodes across the local network: the `ROS Discovery Range` setting (Networking, in the TempoROS plugin settings) is `Subnet`, TempoROS's behaviour before the setting existed. Choose `Localhost` to limit discovery to this machine's loopback. That also cuts off a subscriber in WSL2 (NAT networking, the default) or in a container, silently. The bundled `rclcpp` is Humble, so the setting is applied as `ROS_LOCALHOST_ONLY` (`1` for `Localhost`, `0` for `Subnet`) before `rclcpp::init`; it overrides the variable from your environment.
+By default `TempoROS` discovers and is discovered by ROS nodes across the local network: the `ROS Discovery Range` setting (Networking, in the TempoROS plugin settings) is `Subnet`, TempoROS's behaviour before the setting existed. Choose `Localhost` to limit discovery to this machine's loopback. That also cuts off a subscriber in WSL2 (NAT networking, the default) or in a container, silently. The setting is applied as `ROS_AUTOMATIC_DISCOVERY_RANGE` (`LOCALHOST` or `SUBNET`) before `rclcpp::init`; it overrides that variable, and the older `ROS_LOCALHOST_ONLY`, from your environment.
 
 ### TF2
 ROS includes [tf2](https://wiki.ros.org/tf2), a library that makes subscribing and publishing a graph of transforms more convenient. Some advantages over publishing raw transform messages include:
@@ -230,28 +253,23 @@ However, raw image data can be heavy, so ROS also comes with an [image transport
 - Specify the path to a valid `CycloneDDS` xml config in the `CycloneDDS URI` setting
 - Run the `roudi` server as a separate process on the same machine. `TempoROS` comes with a pre-build `roudi` (at `TempoROS/Source/ThirdParty/rclcpp/Binaries/Linux/iox-roudi`), but one from a pacakged ROS installation should also work. Note that you'll have to relax its compatibility check, with `iox-roudi -x minor`, as the one `TempoROS` linked against won't match a packaged ROS installation's exactly.
 
+### ROS Arguments
+Everything from `--ros-args` on in Unreal's command line is passed to `rclcpp::init`, so the usual [ROS arguments](https://docs.ros.org/en/rolling/How-To-Guides/Node-arguments.html) work, as they do when a launch file starts the simulator. For example, to remap a topic and set a parameter:
+```
+UnrealEditor MyProject.uproject --ros-args -r /from:=/to -p use_sim_time:=true
+```
+As in any ROS program, the `--ros-args` section runs until `--` or the end of the command line, so put Unreal arguments before `--ros-args` or after a `--`. Anything in the section that isn't a ROS argument is ignored with a warning.
+
+These are global arguments, so they apply to every `UTempoROSNode` in the process. Don't rename the node with `-r __node:=<name>` (which a launch file does when you give a `Node` a `name`): every node would get the same name.
+
 ## Packaging
-You can use `TempoROS` as part of a packaged game. You can find a convenient script to package the project with the recommended settings in [Tempo](https://github.com/tempo-sim/Tempo/blob/release/Scripts/Package.sh).
+You can use `TempoROS` as part of a packaged game.
 
-To package an Unreal project with `TempoROS`, you must specify its custom stage copy handler by adding `CustomStageCopyHandler=TempoROSCopyHandler` to your `Config/DefaultGame.ini`. This allows the package process to correctly copy symbolic links in the `rclcpp` libraries on all platforms.
+Packaging needs no setup: no config, no packaging arguments, and no particular packaging script. Package with `RunUAT BuildCookRun`, the editor's **Package Project** menu, or any script that wraps them.
 
-If you are building using the `Package.sh` script from Tempo, this custom copy handler will be built automatically. Otherwise, you must build it yourself before
-packaging, by running the following script in `TempoROS`:
-```
-Scripts/BuildAutomation.sh
-```
-The NuGet vulnerability database has a warning for the version of Magick that Unreal 5.6 and 5.7 are set to use. You can work around this by adding these contents a file, `<Unreal Engine Path>/Engine/Source/Programs/AutomationTool/Directory.Build.props` before running `BuildAutomation.sh`:
-```
-<Project>
-  <PropertyGroup>
-    <!-- Disable NuGet security audit to prevent vulnerability warnings in Unreal Engine's
-         third-party packages (e.g. Magick.NET) from being treated as build errors. -->
-    <NuGetAudit>false</NuGetAudit>
-  </PropertyGroup>
-</Project>
-```
-If you are using the other Tempo plugins, this will be done automatically as part of their engine mods step.
+The `rclcpp` libraries come as chains of symlinks (`libddsc.dylib -> libddsc.0.dylib -> libddsc.0.10.5.dylib`), and staging turns every symlink into a full copy. So `rclcpp.Build.cs` stages just one name per library: the one the dynamic loader asks for (its install name on Mac, its `SONAME` on Linux). Each library lands in the package once.
+
+Older versions of `TempoROS` needed `CustomStageCopyHandler=TempoROSCopyHandler` in `Config/DefaultGame.ini`. That handler no longer exists, so remove the line if you have it. If you leave it in, packaging logs `Failed to create custom stage copy handler 'TempoROSCopyHandler'` but otherwise works.
 
 ## Known Issues
-- To run an Unreal packaged game with TempoROS on Windows, you must add the directory `<package_root>/<YourProjectName>/Plugins/Tempo/TempoROS/Source/ThirdParty/rclcpp/Binaries/Windows` to your `PATH` environment variable.
 - Sometimes the `GenROSIDL` prebuild steps fails with `TypeError: '>' not supported between instances of 'str' and 'int'` from `em.py`. Still debugging this, but for whatever reason it seems more likely to happen when using ssh.

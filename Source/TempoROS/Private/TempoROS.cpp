@@ -3,14 +3,30 @@
 #include "TempoROS.h"
 
 #include "TempoROSAllocator.h"
+#include "TempoROSEnvironment.h"
 #include "TempoROSSettings.h"
 
 #if WITH_EDITOR
 #include "IHotReload.h"
 #endif
 
+#include <algorithm>
+
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <shellapi.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#elif PLATFORM_MAC
+#include <crt_externs.h>
+#elif PLATFORM_LINUX
+#include <fstream>
+#include <iterator>
+#endif
+
 #define LOCTEXT_NAMESPACE "FTempoROSModule"
 
+#include "rcl/arguments.h"
+#include "rcl/error_handling.h"
 #include "rclcpp/utilities.hpp"
 
 #include <atomic>
@@ -24,8 +40,7 @@ namespace
 	std::atomic<bool> bROSInitFailed{false};
 	std::atomic<bool> bLoggedROSUnavailable{false};
 
-	const TCHAR* const ROSUnavailableHint = TEXT("On Windows the usual cause is the two OpenSSL 1.1 DLLs missing beside "
-		"the rclcpp binaries; run tools/temporos/post_setup_windows.sh from the RealisticSensorsTestbed root (README).");
+	const TCHAR* const ROSUnavailableHint = TEXT("The usual cause is a missing or incomplete rclcpp download: run TempoROS's Scripts/SyncDeps.sh.");
 
 	void LogROSUnavailableOnce(const FString& Cause)
 	{
@@ -36,61 +51,104 @@ namespace
 	}
 }
 
-void SetEnvironmentVar(const TCHAR* VariableName, const TCHAR* Value)
+namespace
 {
+	// The process's arguments, after the program name, exactly as it was given them. Unreal's FCommandLine
+	// can't be split back into these: Mac turns a:=[1, 2] into a:="[1, 2]" and every $ into ", Linux wraps
+	// arguments with spaces in quotes without escaping the quotes inside, and Windows leaves \" escapes in.
+	std::vector<std::string> GetProcessArgs()
+	{
+		std::vector<std::string> Args;
 #if PLATFORM_WINDOWS
-	// On Windows only, SetEnvironmentVar does not seem to work properly, but this does.
-	_putenv_s(TCHAR_TO_UTF8(VariableName), TCHAR_TO_UTF8(Value));
-#else
-	FPlatformMisc::SetEnvironmentVar(VariableName, Value);
-#endif
-}
-
-void SetAmentPrefixPath()
-{
-	// Find the rclcpp module directory. The module is not loaded yet, so we can't use FModuleManager.
-	const FString ProjectPath = IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*FPaths::ProjectDir());
-	TArray<FString> PossibleTargets;
-#if WITH_EDITOR
-	// With the Editor we simply look for the Build.cs file
-	IFileManager::Get().FindFilesRecursive(PossibleTargets, *ProjectPath, TEXT("rclcpp.Build.cs"), true, false);
-	for (FString& PossibleTarget : PossibleTargets)
-	{
-		PossibleTarget = FPaths::GetPath(PossibleTarget);
-	}
-#else
-	// In the packaged game we search for a directory called "rclcpp" within a directory called "ThirdParty"
-	IFileManager::Get().FindFilesRecursive(PossibleTargets, *ProjectPath, TEXT("rclcpp"), false, true);
-	for (auto PossibleTargetIt = PossibleTargets.CreateIterator(); PossibleTargetIt; ++PossibleTargetIt)
-	{
-		if (!FPaths::GetPath(*PossibleTargetIt).EndsWith(TEXT("ThirdParty")))
+		int Argc = 0;
+		if (LPWSTR* Argv = CommandLineToArgvW(GetCommandLineW(), &Argc))
 		{
-			PossibleTargetIt.RemoveCurrent();
+			for (int Index = 1; Index < Argc; ++Index)
+			{
+				Args.push_back(TCHAR_TO_UTF8(Argv[Index]));
+			}
+			LocalFree(Argv);
 		}
-	}
-#endif
-	checkf(PossibleTargets.Num() == 1, TEXT("Expected to find exactly one rclcpp module"));
-	const FString rclcppDir = PossibleTargets[0];
-
-	// Find the Binaries and Libraries directories within rclcpp
-#if PLATFORM_MAC
-	const FString PlatformDir(TEXT("Mac"));
-#elif PLATFORM_WINDOWS
-	const FString PlatformDir(TEXT("Windows"));
+#elif PLATFORM_MAC
+		const int Argc = *_NSGetArgc();
+		char** Argv = *_NSGetArgv();
+		for (int Index = 1; Index < Argc; ++Index)
+		{
+			Args.push_back(Argv[Index]);
+		}
 #elif PLATFORM_LINUX
-	const FString PlatformDir(TEXT("Linux"));
-#else
-	checkf(false, TEXT("Unsupported platform"));
+		// NUL-separated, with a trailing NUL.
+		std::ifstream CmdlineFile("/proc/self/cmdline", std::ios::binary);
+		const std::string Cmdline((std::istreambuf_iterator<char>(CmdlineFile)), std::istreambuf_iterator<char>());
+		for (size_t Start = Cmdline.find('\0'); Start != std::string::npos && Start + 1 < Cmdline.size();)
+		{
+			const size_t End = Cmdline.find('\0', Start + 1);
+			Args.push_back(Cmdline.substr(Start + 1, End == std::string::npos ? std::string::npos : End - Start - 1));
+			Start = End;
+		}
 #endif
-#if PLATFORM_WINDOWS
-	FString LibDir = FPaths::Combine(rclcppDir, "Binaries", PlatformDir);
-#else
-	FString LibDir = FPaths::Combine(rclcppDir, "Libraries", PlatformDir);
-#endif
-	FPaths::CollapseRelativeDirectories(LibDir);
-	checkf(FPaths::DirectoryExists(*LibDir), TEXT("rclcpp library directory %s did not exist"), *LibDir);
+		return Args;
+	}
 
-	SetEnvironmentVar(TEXT("AMENT_PREFIX_PATH"), *LibDir);
+	// The process's ROS arguments: everything from the first --ros-args on, minus anything in a --ros-args
+	// section that ROS doesn't recognize. A section runs until --, so without one, Unreal arguments after the
+	// ROS ones (--ros-args -r /a:=/b -log) land in it, and rclcpp::init would throw on them, leaving TempoROS
+	// unavailable. Those are dropped with a warning instead.
+	std::vector<std::string> GetROSArgs()
+	{
+		std::vector<std::string> ProcessArgs = GetProcessArgs();
+		const auto ROSArgsIt = std::find(ProcessArgs.begin(), ProcessArgs.end(), "--ros-args");
+		if (ROSArgsIt == ProcessArgs.end())
+		{
+			return {};
+		}
+		std::vector<std::string> Args = { "TempoROS" };
+		Args.insert(Args.end(), ROSArgsIt, ProcessArgs.end());
+
+		std::vector<const char*> Argv;
+		for (const std::string& Arg : Args)
+		{
+			Argv.push_back(Arg.c_str());
+		}
+		const rcl_allocator_t Allocator = rcl_get_default_allocator();
+		rcl_arguments_t Parsed = rcl_get_zero_initialized_arguments();
+		// If parsing fails (a malformed ROS argument, e.g. -r with no remap rule), keep every argument, so
+		// rclcpp::init reports the problem.
+		if (rcl_parse_arguments(static_cast<int>(Argv.size()), Argv.data(), Allocator, &Parsed) == RCL_RET_OK)
+		{
+			int* UnknownIndices = nullptr;
+			const int NumUnknown = rcl_arguments_get_count_unparsed_ros(&Parsed);
+			if (NumUnknown > 0 && rcl_arguments_get_unparsed_ros(&Parsed, Allocator, &UnknownIndices) == RCL_RET_OK)
+			{
+				std::vector<bool> bIsUnknown(Args.size(), false);
+				FString Dropped;
+				for (int Index = 0; Index < NumUnknown; ++Index)
+				{
+					bIsUnknown[UnknownIndices[Index]] = true;
+					Dropped += FString::Printf(TEXT(" %s"), UTF8_TO_TCHAR(Args[UnknownIndices[Index]].c_str()));
+				}
+				Allocator.deallocate(UnknownIndices, Allocator.state);
+				UE_LOG(LogTempoROS, Warning, TEXT("Ignoring arguments that are not ROS arguments in the --ros-args section of the command line:%s. End the section with -- to pass arguments after it to Unreal only."), *Dropped);
+				std::vector<std::string> KnownArgs;
+				for (size_t Index = 0; Index < Args.size(); ++Index)
+				{
+					if (!bIsUnknown[Index])
+					{
+						KnownArgs.push_back(MoveTemp(Args[Index]));
+					}
+				}
+				Args = MoveTemp(KnownArgs);
+			}
+			// Only a successful parse leaves anything to free: a failed one finalizes Parsed itself.
+			if (rcl_arguments_fini(&Parsed) != RCL_RET_OK)
+			{
+				UE_LOG(LogTempoROS, Warning, TEXT("Failed to free parsed ROS arguments: %s"), UTF8_TO_TCHAR(rcl_get_error_string().str));
+			}
+		}
+		// Clear any error the parse set, so it isn't reported later as part of an unrelated failure.
+		rcl_reset_error();
+		return Args;
+	}
 }
 
 void FTempoROSModule::StartupModule()
@@ -98,8 +156,9 @@ void FTempoROSModule::StartupModule()
 	// Route rclcpp's default std::pmr allocations through Unreal's allocator before anything in rclcpp runs.
 	SetUnrealDefaultMemoryResource();
 
-	SetAmentPrefixPath();
-
+	// AMENT_PREFIX_PATH is set by TempoROSBootstrap (LoadingPhase EarliestPossible). It cannot be
+	// set here: the ROS libraries this module links are already mapped by the time StartupModule
+	// runs, and libimage_transport's static initializers read it. See SetAmentPrefixPath.
 	InitROS();
 
 #if WITH_EDITOR
@@ -139,8 +198,8 @@ bool FTempoROSModule::IsROSInitialized()
 	}
 	try
 	{
-		// rclcpp::ok() reports whether the global default context is valid: false after rclcpp::shutdown,
-		// and after rclcpp's own signal handler shuts the context down.
+		// rclcpp::ok() reports whether the global default context is valid: false after rclcpp::shutdown.
+		// (rclcpp's signal handlers are not installed; see InitROS.)
 		return rclcpp::ok();
 	}
 	catch (const std::exception& E)
@@ -154,9 +213,9 @@ bool FTempoROSModule::IsROSInitialized()
 	return false;
 }
 
-const TCHAR* FTempoROSModule::LocalhostOnlyEnvValue(EROSDiscoveryRange Range)
+const TCHAR* FTempoROSModule::DiscoveryRangeEnvValue(EROSDiscoveryRange Range)
 {
-	return Range == EROSDiscoveryRange::Localhost ? TEXT("1") : TEXT("0");
+	return Range == EROSDiscoveryRange::Localhost ? TEXT("LOCALHOST") : TEXT("SUBNET");
 }
 
 void FTempoROSModule::InitROS()
@@ -201,13 +260,37 @@ void FTempoROSModule::InitROS()
 	// ROS_DOMAIN_ID
 	SetEnvironmentVar(TEXT("ROS_DOMAIN_ID"), *FString::FromInt(TempoROSSettings->GetROSDomainID()));
 
-	// Discovery range. The bundled rclcpp is Humble (rclcpp 16.0, rcl 5.3), which reads ROS_LOCALHOST_ONLY ("1":
-	// this machine only; anything else: the network). ROS_AUTOMATIC_DISCOVERY_RANGE replaces it from Iron on.
-	SetEnvironmentVar(TEXT("ROS_LOCALHOST_ONLY"), LocalhostOnlyEnvValue(TempoROSSettings->GetROSDiscoveryRange()));
+	// Discovery range. rcl still honours the older ROS_LOCALHOST_ONLY=1 over ROS_AUTOMATIC_DISCOVERY_RANGE, so one
+	// left in the environment is switched off: the setting decides.
+	SetEnvironmentVar(TEXT("ROS_LOCALHOST_ONLY"), TEXT("0"));
+	SetEnvironmentVar(TEXT("ROS_AUTOMATIC_DISCOVERY_RANGE"), DiscoveryRangeEnvValue(TempoROSSettings->GetROSDiscoveryRange()));
 
 	try
 	{
-		rclcpp::init(0, nullptr);
+		// Leave SIGINT/SIGTERM to Unreal. With rclcpp's default (SignalHandlerOptions::All) its own handler
+		// replaces the engine's and shuts the global context down the moment the signal arrives, while the
+		// engine is still running frames: the next node or publisher created against that dead context
+		// throws ("rcl node's context is invalid"), e.g. a TF broadcaster created during a map load. Unreal's
+		// handler requests a graceful exit instead, and ShutdownModule shuts rclcpp down at the right time.
+		//
+		// The process's --ros-args go to rclcpp, so the usual ROS arguments work, e.g. remaps from a launch
+		// file: UnrealEditor ... --ros-args -r /from:=/to
+		const std::vector<std::string> Args = GetROSArgs();
+		std::vector<const char*> Argv;
+		FString ArgsString;
+		for (const std::string& Arg : Args)
+		{
+			Argv.push_back(Arg.c_str());
+			if (Argv.size() > 1)
+			{
+				ArgsString += FString::Printf(TEXT(" %s"), UTF8_TO_TCHAR(Arg.c_str()));
+			}
+		}
+		rclcpp::init(static_cast<int>(Argv.size()), Argv.data(), rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+		if (!ArgsString.IsEmpty())
+		{
+			UE_LOG(LogTempoROS, Display, TEXT("Initialized rclcpp with arguments from the command line:%s"), *ArgsString);
+		}
 	}
 	catch (const std::exception& E)
 	{

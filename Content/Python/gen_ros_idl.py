@@ -86,10 +86,13 @@ class ROSIDLGenerator:
         else:
             os.environ["PYTHONPATH"] = site_packages
 
+        os.environ["AMENT_PREFIX_PATH"] = str(self.get_ament_prefix())
+
+    def get_ament_prefix(self) -> Path:
+        """Get the ament prefix (the install root) inside the rclcpp dependency."""
         if platform.system() == "Windows":
-            os.environ["AMENT_PREFIX_PATH"] = str(self.rclcpp_dir / "Binaries" / self.platform_folder)
-        else:
-            os.environ["AMENT_PREFIX_PATH"] = str(self.rclcpp_dir / "Libraries" / self.platform_folder)
+            return self.rclcpp_dir / "Binaries" / self.platform_folder
+        return self.rclcpp_dir / "Libraries" / self.platform_folder
 
     def get_gentool(self) -> str:
         """Get the path to the rosidl tool"""
@@ -446,9 +449,8 @@ class ROSIDLGenerator:
 
     def run_rosidl(self, package_name: str, source_dir: Path, include_dir: Path,
                    module_gen_temp_dir: Path) -> bool:
-        """Run rosidl for each .msg/.srv file in source_dir. Returns True if any files were generated."""
+        """Run rosidl on the .msg/.srv files in source_dir. Returns True if there were any."""
         gentool = self.get_gentool()
-        has_rosidl_files = False
 
         # Find all .msg and .srv files
         idl_files = list(source_dir.rglob("*.msg")) + list(source_dir.rglob("*.srv"))
@@ -458,41 +460,69 @@ class ROSIDLGenerator:
         # Build environment for subprocess - inherit current env and add our paths
         env = os.environ.copy()
 
-        for idl_file in idl_files:
-            has_rosidl_files = True
-            relative_path = idl_file.relative_to(source_dir)
+        # Build the command using Unreal's Python with bundled packages, one call for the whole
+        # package: an interface that uses another of the same package (SpawnResult uses Result)
+        # needs that one's type description, which rosidl makes first only when it sees both.
+        # File by file, it depended on the order of the files on disk.
+        rosidl_args = [
+            "generate",
+            # Jazzy's C++ type supports include the C generator's "<name>__functions.h" for the
+            # three type-description entry points it now puts in rosidl_message_type_support_t
+            # (__get_type_hash / __get_type_description / __get_type_description_sources), which
+            # are defined in the C "<name>__description.c". Generating cpp alone leaves those
+            # includes dangling. Humble's type supports were self-contained, so cpp sufficed.
+            "--type", "c",
+            "--type", "cpp",
+            "--type-support", "cpp",
+            "--type-support", "introspection_cpp",
+            "--type-support", "fastrtps_cpp",
+            package_name,
+            *[f"{source_dir}:{idl_file.relative_to(source_dir)}" for idl_file in idl_files],
+            "-o", str(module_gen_temp_dir / package_name)
+        ]
 
-            # Build the command using Unreal's Python with bundled packages
-            cmd = [
-                str(self.python_executable),
-                gentool,
-                "generate",
-                "--type", "cpp",
-                "--type-support", "cpp",
-                "--type-support", "introspection_cpp",
-                "--type-support", "fastrtps_cpp",
-                package_name,
-                f"{source_dir}:{relative_path}",
-                "-o", str(module_gen_temp_dir / package_name)
-            ]
+        # Add include directories
+        for subdir in include_dir.iterdir():
+            if subdir.is_dir():
+                rosidl_args.extend(["-I", str(subdir.resolve())])
 
-            # Add include directories
-            for subdir in include_dir.iterdir():
-                if subdir.is_dir():
-                    cmd.extend(["-I", str(subdir.resolve())])
+        # Add the vendored ROS interface definitions. Jazzy's rosidl runs a type
+        # description/hash step (rosidl_generator_type_description) that must resolve every
+        # package an interface references, not just the ones we define. Every .srv depends on
+        # service_msgs/msg/ServiceEventInfo (service introspection), so without this the step
+        # dies with KeyError: 'service_msgs'. Humble had no such step, hence no such include.
+        #
+        # The include map is built by globbing **/*.idl under each -I path and taking each
+        # hit's grandparent as the package dir, so pointing at share/ picks up every vendored
+        # package (the .json type descriptions sit beside the .idl files).
+        share_dir = self.get_ament_prefix() / "share"
+        if share_dir.is_dir():
+            rosidl_args.extend(["-I", str(share_dir.resolve())])
 
-            try:
-                subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
-            except subprocess.CalledProcessError as e:
-                print(f"Error running rosidl for {idl_file}:", file=sys.stderr)
-                print(f"Command: {' '.join(cmd)}", file=sys.stderr)
-                if e.stdout:
-                    print(f"stdout: {e.stdout}", file=sys.stderr)
-                if e.stderr:
-                    print(f"stderr: {e.stderr}", file=sys.stderr)
-                raise
+        # With every interface of the package on it, the command line can pass Windows' 32,767
+        # character limit (each is a full <source_dir>:<path>, and source_dir is a temp dir). rosidl
+        # can't read its arguments from a file, so a small driver does, then runs it as usual.
+        args_file = module_gen_temp_dir / "rosidl_args.json"
+        args_file.write_text(json.dumps(rosidl_args))
+        driver = ("import json, runpy, sys; "
+                  "gentool, args_file = sys.argv[1:]; "
+                  "sys.argv = [gentool] + json.loads(open(args_file).read()); "
+                  "runpy.run_path(gentool, run_name='__main__')")
+        cmd = [str(self.python_executable), "-c", driver, gentool, str(args_file)]
 
-        return has_rosidl_files
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+        except subprocess.CalledProcessError as e:
+            # rosidl's stderr names the interface that failed.
+            print(f"Error running rosidl for package {package_name}:", file=sys.stderr)
+            print(f"Command: {gentool} {' '.join(rosidl_args)}", file=sys.stderr)
+            if e.stdout:
+                print(f"stdout: {e.stdout}", file=sys.stderr)
+            if e.stderr:
+                print(f"stderr: {e.stderr}", file=sys.stderr)
+            raise
+
+        return True
 
     def copy_generated_files(self, module_gen_temp_dir: Path, module_path: Path,
                              package_name: str, module_name: str) -> Set[Path]:
@@ -531,15 +561,26 @@ class ROSIDLGenerator:
             filename_no_ext = self.snake_to_pascal(filename_no_ext)
             original_filename = f"{filename_no_ext}.{extension}"
 
-            # De-duplicate cpp file names by type support
-            if "introspection_cpp" in relative_str and "__type_support.cpp" in filename:
-                relative_str = relative_str.replace("__type_support.cpp", "__introspection_cpp_type_support.cpp")
-            if "fastrtps_cpp" in relative_str and "__type_support.cpp" in filename:
-                relative_str = relative_str.replace("__type_support.cpp", "__fastrtps_cpp_type_support.cpp")
+            # De-duplicate cpp file names by type support. The plain cpp type support is renamed
+            # too, even though nothing else claims its name: UBT's IWYU check matches each .cpp to
+            # a same-named .h anywhere in the module (directories are ignored) and requires that
+            # header be the first include, so "<name>__type_support.cpp" is blamed for not
+            # including the C generator's "detail/<name>__type_support.h". The C generator is new
+            # here as of Jazzy, hence this is too.
+            if "__type_support.cpp" in filename:
+                if "introspection_cpp" in relative_str:
+                    relative_str = relative_str.replace("__type_support.cpp", "__introspection_cpp_type_support.cpp")
+                elif "fastrtps_cpp" in relative_str:
+                    relative_str = relative_str.replace("__type_support.cpp", "__fastrtps_cpp_type_support.cpp")
+                else:
+                    relative_str = relative_str.replace("__type_support.cpp", "__cpp_type_support.cpp")
 
-            # Remove cpp/, introspection_cpp/, fastrtps_cpp/ from path (can be at start or middle)
-            # Handle paths starting with these prefixes
-            for prefix in ["cpp/", "introspection_cpp/", "fastrtps_cpp/"]:
+            # Remove c/, cpp/, introspection_cpp/, fastrtps_cpp/ from path (can be at start or
+            # middle). Handle paths starting with these prefixes.
+            # The c/ and cpp/ generators both emit the .json type descriptions, which therefore
+            # land on the same destination twice; they are byte-identical, so the second write is
+            # a no-op rather than a conflict.
+            for prefix in ["c/", "cpp/", "introspection_cpp/", "fastrtps_cpp/"]:
                 prefix_backslash = prefix.replace("/", "\\")
                 if relative_str.startswith(prefix):
                     relative_str = relative_str[len(prefix):]
@@ -671,9 +712,13 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         with open(temp_file, 'w', encoding='utf-8') as f:
             f.write(content)
 
-        dest_file = module_path / "Private" / package_name / f"{package_name}_force_export_rosidl_typesupport_symbols.cpp"
+        dest_file = self.get_force_export_file_path(module_path, package_name)
         self.replace_if_stale(temp_file, dest_file)
         return dest_file
+
+    @staticmethod
+    def get_force_export_file_path(module_path: Path, package_name: str) -> Path:
+        return module_path / "Private" / package_name / f"{package_name}_force_export_rosidl_typesupport_symbols.cpp"
 
     def generate_module_idl(self, module_name: str, module_path: Path, include_dir: Path, package_name: str):
         """Generate all IDL code for a module"""
@@ -690,14 +735,19 @@ volatile void* {package_name}_rosidl_typesupport_symbols[] = {{
         # Copy generated files
         refreshed_files = self.copy_generated_files(module_gen_temp_dir, module_path, package_name, module_name)
 
-        # Generate force export file (must be added to refreshed_files before removing stale files)
-        force_export_file = self.generate_force_export_file(module_path, package_name)
-        if force_export_file:
-            refreshed_files.add(force_export_file)
-
-        # Remove stale files
+        # Remove stale files before generating the force export file, which lists every typesupport
+        # header on disk: generated first, it kept including the headers of a removed or renamed
+        # interface, and the build failed on them until something invalidated the prebuild cache.
+        # The force export file itself is kept through the removal (it is rewritten below only if
+        # it changed, so an unchanged one isn't recompiled), and removed after if there is nothing
+        # left to export.
+        force_export_dest = self.get_force_export_file_path(module_path, package_name)
         self.remove_stale_files(module_path / "Public", package_name, refreshed_files)
-        self.remove_stale_files(module_path / "Private", package_name, refreshed_files)
+        self.remove_stale_files(module_path / "Private", package_name, refreshed_files | {force_export_dest})
+
+        if not self.generate_force_export_file(module_path, package_name) and force_export_dest.exists():
+            force_export_dest.unlink()
+            self._remove_empty_dirs(module_path / "Private" / package_name)
 
     def run(self):
         """Main execution flow"""
