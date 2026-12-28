@@ -298,7 +298,11 @@ public class rclcpp : ModuleRules
         }
         else if (Target.Platform == UnrealTargetPlatform.Linux)
         {
-            LibraryPaths.AddRange(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux"), "so"));
+            // The messages' Python bindings (*__rosidl_generator_py) link the libpython the prebuilt was built
+            // against, which only the engine whose Python matches provides (5.9 ships 3.13, the prebuilt 3.11).
+            // C++ never calls them, so they are not linked: then the module loads whatever the engine's Python.
+            LibraryPaths.AddRange(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux"), "so")
+                .Where(LibraryPath => !Path.GetFileName(LibraryPath).Contains("__rosidl_generator_py")));
             RuntimeLibraryPaths.AddRange(OneNamePerLibrary(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux"), "so*"), Target.Logger));
             RuntimeLibraryPaths.AddRange(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux", "share"), "*"));
         }
@@ -441,6 +445,11 @@ public class rclcpp : ModuleRules
         AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
         AddEngineThirdPartyPrivateStaticDependencies(Target, "zlib");
         AddEngineThirdPartyPrivateStaticDependencies(Target, "UElibPNG");
-        AddEngineThirdPartyPrivateDynamicDependencies(Target, "Python3");
+        // The Python message bindings are not linked on Linux (above), and there Unreal 5.9's Python3 module
+        // links libpython statically, whose allocator collides with the engine's in a game's link.
+        if (Target.Platform != UnrealTargetPlatform.Linux)
+        {
+            AddEngineThirdPartyPrivateDynamicDependencies(Target, "Python3");
+        }
     }
 }
