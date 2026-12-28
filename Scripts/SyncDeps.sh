@@ -79,11 +79,11 @@ GET_HASH() {
 
   # Get Unreal Python path
   if [[ "$OSTYPE" = "msys" || "$OSTYPE" = "cygwin" ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/Win64/python.exe"
+    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/3.13/Win64/python.exe"
   elif [[ "$OSTYPE" = "darwin"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/Mac/bin/python3"
+    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/3.13/Mac/bin/python3"
   elif [[ "$OSTYPE" = "linux-gnu"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/Linux/bin/python3"
+    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/3.13/Linux/bin/python3"
   fi
 
   "$PYTHON_PATH" "$TEMPOROS_ROOT/Content/Python/compute_ttp_hash.py" "$ARTIFACT_DIR"

@@ -69,16 +69,8 @@ class ROSIDLGenerator:
             raise RuntimeError(f"Unrecognized platform: {system}")
 
     def get_unreal_python(self) -> Path:
-        """Get the path to Unreal's Python executable"""
-        system = platform.system()
-        if system == "Windows":
-            return self.engine_dir / "Binaries/ThirdParty/Python3/Win64/python.exe"
-        elif system == "Darwin":
-            return self.engine_dir / "Binaries/ThirdParty/Python3/Mac/bin/python3"
-        elif system == "Linux":
-            return self.engine_dir / "Binaries/ThirdParty/Python3/Linux/bin/python3"
-        else:
-            raise RuntimeError(f"Unsupported platform: {system}")
+        """Get the path to Unreal's Python executable: the one running this script (the prebuild step starts it)"""
+        return Path(sys.executable)
 
     def setup_environment(self):
         """Set up PYTHONPATH and AMENT_PREFIX_PATH for rosidl"""
