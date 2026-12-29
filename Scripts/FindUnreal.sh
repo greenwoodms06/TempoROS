@@ -90,7 +90,7 @@ GET_REGISTRY_PATH() {
     elif [[ "$OSTYPE" = "darwin"* ]]; then
         echo "$HOME/Library/Application Support/Epic/UnrealEngineLauncher/LauncherInstalled.dat"
     elif [[ "$OSTYPE" = "linux-gnu"* ]]; then
-        echo "Error: UNREAL_ENGINE_PATH environment variable must be explicitly set on Linux"
+        echo "Error: UE_ROOT environment variable must be explicitly set on Linux"
         exit 1
     else
         echo "Error: Unsupported operating system: $(uname -s)" >&2
@@ -176,10 +176,10 @@ VALIDATE_ENGINE_PATH() {
 main() {
     local ENGINE_PATH
 
-    # Check for explicit UNREAL_ENGINE_PATH environment variable
-    if [ -z ${UNREAL_ENGINE_PATH+x} ]; then
+    # Check for explicit UE_ROOT environment variable
+    if [ -z "${UE_ROOT:-}" ]; then
         if [[ "$OSTYPE" = "linux-gnu"* ]]; then
-            echo "UNREAL_ENGINE_PATH environment variable must be explicitly set on Linux"
+            echo "UE_ROOT environment variable must be explicitly set on Linux" >&2
             exit 1
         fi
 
@@ -188,12 +188,12 @@ main() {
         local ENGINE_ASSOCIATION=$(EXTRACT_ENGINE_ASSOCIATION "$UPROJECT_FILE")
         ENGINE_PATH=$(FIND_ENGINE_PATH "$ENGINE_ASSOCIATION")
     else
-        ENGINE_PATH="$UNREAL_ENGINE_PATH"
+        ENGINE_PATH="$UE_ROOT"
     fi
 
     if [[ $? -ne 0 || -z "$ENGINE_PATH" ]]; then
       echo "Error: Could not find engine installation for: $ENGINE_ASSOCIATION" >&2
-      echo "Make sure the engine is installed via Epic Games Launcher" >&2
+      echo "Install it with the Epic Games Launcher, or set UE_ROOT to its folder (the one that holds Engine)" >&2
       exit 1
     fi
     

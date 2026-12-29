@@ -39,7 +39,7 @@ Have a question? Find us on [![Discord](https://img.shields.io/badge/Discord-Joi
   - `jq`: (Use Administrator Git Bash) `curl -L -o /usr/bin/jq.exe https://github.com/jqlang/jq/releases/latest/download/jq-win64.exe`
 
 ## Environment Variables
-- `UNREAL_ENGINE_PATH`: On Linux only must be set to your Unreal Engine installation directory (the folder containing `Engine`). On Mac and Windows, TempoROS will attempt to automatically find Unreal via your uproject file, but you can still set this to override it.
+- `UE_ROOT`: On Linux only must be set to your Unreal Engine installation directory (the folder containing `Engine`). On Mac and Windows, TempoROS will attempt to automatically find Unreal via your uproject file, but you can still set this to override it.
 
 ## Quick Start
 ### Standalone Setup

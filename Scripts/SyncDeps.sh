@@ -12,12 +12,12 @@ export LC_ALL=C
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 
-UNREAL_ENGINE_PATH=$("$SCRIPT_DIR"/FindUnreal.sh)
-UNREAL_ENGINE_PATH="${UNREAL_ENGINE_PATH//\\//}"
+UE_ROOT=$("$SCRIPT_DIR"/FindUnreal.sh)
+UE_ROOT="${UE_ROOT//\\//}"
 
 # Get engine release (e.g. 5.6)
-if [ -f "$UNREAL_ENGINE_PATH/Engine/Intermediate/Build/BuildRules/UE5RulesManifest.json" ]; then
-  UNREAL_VERSION_WITH_HOTFIX=$(jq -r '.EngineVersion' "$UNREAL_ENGINE_PATH/Engine/Intermediate/Build/BuildRules/UE5RulesManifest.json")
+if [ -f "$UE_ROOT/Engine/Intermediate/Build/BuildRules/UE5RulesManifest.json" ]; then
+  UNREAL_VERSION_WITH_HOTFIX=$(jq -r '.EngineVersion' "$UE_ROOT/Engine/Intermediate/Build/BuildRules/UE5RulesManifest.json")
   UNREAL_VERSION="${UNREAL_VERSION_WITH_HOTFIX%.*}"
 fi
 
@@ -82,11 +82,11 @@ GET_HASH() {
 
   # Get Unreal Python path
   if [[ "$OSTYPE" = "msys"* || "$OSTYPE" = "cygwin"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/3.13/Win64/python.exe"
+    PYTHON_PATH="$UE_ROOT/Engine/Binaries/ThirdParty/Python3/3.13/Win64/python.exe"
   elif [[ "$OSTYPE" = "darwin"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/3.13/Mac/bin/python3"
+    PYTHON_PATH="$UE_ROOT/Engine/Binaries/ThirdParty/Python3/3.13/Mac/bin/python3"
   elif [[ "$OSTYPE" = "linux-gnu"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/3.13/Linux/bin/python3"
+    PYTHON_PATH="$UE_ROOT/Engine/Binaries/ThirdParty/Python3/3.13/Linux/bin/python3"
   fi
 
   "$PYTHON_PATH" "$TEMPOROS_ROOT/Content/Python/compute_ttp_hash.py" "$ARTIFACT_DIR"
@@ -99,7 +99,7 @@ SYNC_THIRD_PARTY_DEPS () {
   THIRD_PARTY_DIR=$(dirname "$MANIFEST_FILE")
 
   if ! jq -e --arg unreal_version "$UNREAL_VERSION" 'has($unreal_version)' < "$MANIFEST_FILE" > /dev/null; then
-    echo "Error: TempoROS does not support Unreal Engine release $UNREAL_VERSION (found via UNREAL_ENGINE_PATH environment variable at $UNREAL_ENGINE_PATH)"
+    echo "Error: TempoROS does not support Unreal Engine release $UNREAL_VERSION (the engine at $UE_ROOT: UE_ROOT, or else the Epic Games Launcher, names it)"
     SUPPORTED_RELEASES=$(jq -r 'keys | join(", ")' "$MANIFEST_FILE")
     echo "Supported Unreal Engine releases are: $SUPPORTED_RELEASES"
     echo "Please install a supported Unreal Engine release and try again"
