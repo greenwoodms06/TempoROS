@@ -55,6 +55,10 @@ bool FTempoROSDiscoveryRangeTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	TestEqual(FString::Printf(TEXT("%s: context discovery range as configured"), *Name), static_cast<int32>(RMWInitOptions->discovery_options.automatic_discovery_range), static_cast<int32>(Expected));
+	if (Range == EROSDiscoveryRange::Localhost)
+	{
+		TestEqual(TEXT("Localhost: no static peer, whatever ROS_STATIC_PEERS says"), static_cast<int32>(RMWInitOptions->discovery_options.static_peers_count), 0);
+	}
 
 	return true;
 }

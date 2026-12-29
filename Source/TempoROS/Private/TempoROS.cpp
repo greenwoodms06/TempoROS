@@ -265,6 +265,14 @@ void FTempoROSModule::InitROS()
 	SetEnvironmentVar(TEXT("ROS_LOCALHOST_ONLY"), TEXT("0"));
 	SetEnvironmentVar(TEXT("ROS_AUTOMATIC_DISCOVERY_RANGE"), DiscoveryRangeEnvValue(TempoROSSettings->GetROSDiscoveryRange()));
 
+	// The peers ROS_STATIC_PEERS names are contacted under LOCALHOST too, on whatever machine they are, so Localhost empties
+	// it. Subnet gives back what the environment had: this process may have run InitROS with Localhost before.
+	// Ref: ros2/rcl (jazzy) rcl/src/rcl/init.c, which reads the peers unless the range is OFF; participant.cpp of
+	// rmw_fastrtps_shared_cpp and rmw_node.cpp of rmw_cyclonedds_cpp, which add them under LOCALHOST and SUBNET alike.
+	static const FString GivenStaticPeers = FPlatformMisc::GetEnvironmentVariable(TEXT("ROS_STATIC_PEERS"));
+	const bool bLocalhost = TempoROSSettings->GetROSDiscoveryRange() == EROSDiscoveryRange::Localhost;
+	SetEnvironmentVar(TEXT("ROS_STATIC_PEERS"), bLocalhost ? TEXT("") : *GivenStaticPeers);
+
 	try
 	{
 		// Leave SIGINT/SIGTERM to Unreal. With rclcpp's default (SignalHandlerOptions::All) its own handler
