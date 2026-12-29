@@ -1,18 +1,21 @@
 // Copyright Tempo Simulation, LLC. All Rights Reserved
 
 #include "TempoROS.h"
+#include "TempoROSEnvironment.h"
 #include "TempoROSSettings.h"
 
 #include "Misc/AutomationTest.h"
 
+#include "rcl/allocator.h"
 #include "rcl/context.h"
 #include "rcl/init_options.h"
 #include "rcl/discovery_options.h"
 #include "rclcpp/contexts/default_context.hpp"
 
-// The discovery range setting reaches the middleware. Two checks: the value InitROS writes to ROS_AUTOMATIC_DISCOVERY_RANGE, for
-// both values of the setting (a pure function, no ROS involved); and the live context the module built at startup
-// agrees with the current setting, both the variable rcl reads and what rcl_init resolved into the global context.
+// The discovery range setting reaches the middleware. Three checks: the value InitROS writes to ROS_AUTOMATIC_DISCOVERY_RANGE, for
+// both values of the setting (a pure function, no ROS involved); the peers rcl reads for each value when the user has set
+// ROS_STATIC_PEERS (the process's variables are put back); and the live context the module built at startup agrees with
+// the current setting, both the variable rcl reads and what rcl_init resolved into the global context.
 // It never re-inits ROS: shutting rclcpp down mid-run leaves every node already made (RealisticSensorsROS keeps one
 // for the process) on a dead context, and tearing such nodes down has hung UE at world cleanup or corrupted the heap
 // at exit. Needs a working rclcpp (the RosIsInitialized check).
@@ -27,6 +30,30 @@ bool FTempoROSDiscoveryRangeTest::RunTest(const FString& Parameters)
 	// What InitROS writes for each value.
 	TestEqual(TEXT("Localhost: ROS_AUTOMATIC_DISCOVERY_RANGE value"), FString(FTempoROSModule::DiscoveryRangeEnvValue(EROSDiscoveryRange::Localhost)), FString(TEXT("LOCALHOST")));
 	TestEqual(TEXT("Subnet: ROS_AUTOMATIC_DISCOVERY_RANGE value"), FString(FTempoROSModule::DiscoveryRangeEnvValue(EROSDiscoveryRange::Subnet)), FString(TEXT("SUBNET")));
+
+	// ROS_STATIC_PEERS, set as a user sets it and read the way rcl reads it: none left under Localhost, both under Subnet.
+	const TCHAR* const EnvNames[] = { TEXT("ROS_LOCALHOST_ONLY"), TEXT("ROS_AUTOMATIC_DISCOVERY_RANGE"), TEXT("ROS_STATIC_PEERS") };
+	TArray<FString> EnvBefore;
+	for (const TCHAR* EnvName : EnvNames)
+	{
+		EnvBefore.Add(FPlatformMisc::GetEnvironmentVariable(EnvName));
+	}
+	for (const EROSDiscoveryRange EachRange : { EROSDiscoveryRange::Localhost, EROSDiscoveryRange::Subnet })
+	{
+		const bool bLocalhost = EachRange == EROSDiscoveryRange::Localhost;
+		const FString EachName = bLocalhost ? TEXT("Localhost") : TEXT("Subnet");
+		SetEnvironmentVar(TEXT("ROS_STATIC_PEERS"), TEXT("peer-a;peer-b"));
+		FTempoROSModule::SetDiscoveryEnvironment(EachRange, FPlatformMisc::GetEnvironmentVariable(TEXT("ROS_STATIC_PEERS")));
+		rmw_discovery_options_t Peers = rmw_get_zero_initialized_discovery_options();
+		rcl_allocator_t Allocator = rcl_get_default_allocator();
+		TestEqual(FString::Printf(TEXT("%s: rcl_get_discovery_static_peers succeeds"), *EachName), static_cast<int32>(rcl_get_discovery_static_peers(&Peers, &Allocator)), static_cast<int32>(RCL_RET_OK));
+		TestEqual(FString::Printf(TEXT("%s: static peers, with two in ROS_STATIC_PEERS"), *EachName), static_cast<int32>(Peers.static_peers_count), bLocalhost ? 0 : 2);
+		TestEqual(FString::Printf(TEXT("%s: the static peers are freed"), *EachName), static_cast<int32>(rmw_discovery_options_fini(&Peers)), static_cast<int32>(RMW_RET_OK));
+	}
+	for (int32 Index = 0; Index < EnvBefore.Num(); ++Index)
+	{
+		SetEnvironmentVar(EnvNames[Index], *EnvBefore[Index]);
+	}
 
 	// The live context agrees with the current setting.
 	if (!TestTrue(TEXT("ROS is initialized"), FTempoROSModule::IsROSInitialized()))

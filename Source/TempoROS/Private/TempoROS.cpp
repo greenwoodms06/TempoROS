@@ -218,6 +218,24 @@ const TCHAR* FTempoROSModule::DiscoveryRangeEnvValue(EROSDiscoveryRange Range)
 	return Range == EROSDiscoveryRange::Localhost ? TEXT("LOCALHOST") : TEXT("SUBNET");
 }
 
+void FTempoROSModule::SetDiscoveryEnvironment(EROSDiscoveryRange Range, const FString& StaticPeers)
+{
+	// rcl still honours the older ROS_LOCALHOST_ONLY=1 over ROS_AUTOMATIC_DISCOVERY_RANGE, so one left in the environment
+	// is switched off: the setting decides.
+	SetEnvironmentVar(TEXT("ROS_LOCALHOST_ONLY"), TEXT("0"));
+	SetEnvironmentVar(TEXT("ROS_AUTOMATIC_DISCOVERY_RANGE"), DiscoveryRangeEnvValue(Range));
+
+	// The peers ROS_STATIC_PEERS names are contacted under LOCALHOST too, on whatever machine they are, so Localhost empties it.
+	// Ref: ros2/rcl (jazzy) rcl/src/rcl/init.c, which reads the peers unless the range is OFF; participant.cpp of
+	// rmw_fastrtps_shared_cpp and rmw_node.cpp of rmw_cyclonedds_cpp, which add them under LOCALHOST and SUBNET alike.
+	const bool bLocalhost = Range == EROSDiscoveryRange::Localhost;
+	if (bLocalhost && !StaticPeers.IsEmpty())
+	{
+		UE_LOG(LogTempoROS, Display, TEXT("Ignoring ROS_STATIC_PEERS (%s): ROS Discovery Range is Localhost, and these peers may be on other machines. Choose Subnet to contact them."), *StaticPeers);
+	}
+	SetEnvironmentVar(TEXT("ROS_STATIC_PEERS"), bLocalhost ? TEXT("") : *StaticPeers);
+}
+
 void FTempoROSModule::InitROS()
 {
 	if (bROSInitialized)
@@ -260,18 +278,10 @@ void FTempoROSModule::InitROS()
 	// ROS_DOMAIN_ID
 	SetEnvironmentVar(TEXT("ROS_DOMAIN_ID"), *FString::FromInt(TempoROSSettings->GetROSDomainID()));
 
-	// Discovery range. rcl still honours the older ROS_LOCALHOST_ONLY=1 over ROS_AUTOMATIC_DISCOVERY_RANGE, so one
-	// left in the environment is switched off: the setting decides.
-	SetEnvironmentVar(TEXT("ROS_LOCALHOST_ONLY"), TEXT("0"));
-	SetEnvironmentVar(TEXT("ROS_AUTOMATIC_DISCOVERY_RANGE"), DiscoveryRangeEnvValue(TempoROSSettings->GetROSDiscoveryRange()));
-
-	// The peers ROS_STATIC_PEERS names are contacted under LOCALHOST too, on whatever machine they are, so Localhost empties
-	// it. Subnet gives back what the environment had: this process may have run InitROS with Localhost before.
-	// Ref: ros2/rcl (jazzy) rcl/src/rcl/init.c, which reads the peers unless the range is OFF; participant.cpp of
-	// rmw_fastrtps_shared_cpp and rmw_node.cpp of rmw_cyclonedds_cpp, which add them under LOCALHOST and SUBNET alike.
+	// Discovery range and static peers. The peers are read once, before the first change: an InitROS with Localhost empties
+	// the variable, and a later one with Subnet gives back what the user had.
 	static const FString GivenStaticPeers = FPlatformMisc::GetEnvironmentVariable(TEXT("ROS_STATIC_PEERS"));
-	const bool bLocalhost = TempoROSSettings->GetROSDiscoveryRange() == EROSDiscoveryRange::Localhost;
-	SetEnvironmentVar(TEXT("ROS_STATIC_PEERS"), bLocalhost ? TEXT("") : *GivenStaticPeers);
+	SetDiscoveryEnvironment(TempoROSSettings->GetROSDiscoveryRange(), GivenStaticPeers);
 
 	try
 	{

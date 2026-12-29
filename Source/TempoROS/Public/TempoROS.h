@@ -24,6 +24,10 @@ public:
 	// The value InitROS gives ROS_AUTOMATIC_DISCOVERY_RANGE for a discovery range: LOCALHOST (this machine only) or SUBNET.
 	static const TCHAR* DiscoveryRangeEnvValue(EROSDiscoveryRange Range);
 
+	// Set the environment variables rcl reads for discovery, as InitROS does before rclcpp::init. StaticPeers is what the
+	// user gave ROS_STATIC_PEERS: Subnet keeps it, Localhost empties it and logs one line when there was something in it.
+	static void SetDiscoveryEnvironment(EROSDiscoveryRange Range, const FString& StaticPeers);
+
 private:
 	void InitROS();
 	void ShutdownROS();
