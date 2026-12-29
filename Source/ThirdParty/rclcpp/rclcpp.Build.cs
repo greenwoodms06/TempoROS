@@ -272,6 +272,14 @@ public class rclcpp : ModuleRules
         }
     }
 
+    // The messages' Python bindings (*__rosidl_generator_py) link the libpython the prebuilt was built against, which
+    // only the engine whose Python matches provides (5.9 ships 3.13, the prebuilt 3.11). C++ never calls them, so Linux
+    // and Mac do not link them: then the module loads whatever the engine's Python.
+    static bool IsNotPythonBinding(string LibraryPath)
+    {
+        return !Path.GetFileName(LibraryPath).Contains("__rosidl_generator_py");
+    }
+
     public ModuleDepPaths GatherDeps()
     {
         List<string> HeaderPaths = new List<string>();
@@ -292,17 +300,16 @@ public class rclcpp : ModuleRules
             // dependencies (e.g. numpy/.dylibs), whose install names are delocate's /DLC/...
             // placeholders: linking them records those absolute, nonexistent paths in the module,
             // which then fails to load. They are still staged below for the Python bindings.
-            LibraryPaths.AddRange(Directory.EnumerateFiles(Path.Combine(ModuleDirectory, "Libraries", "Mac"), "*.dylib", SearchOption.TopDirectoryOnly));
+            // NOTE: leaving out the messages' Python bindings is Linux's rule, not tried on a Mac.
+            LibraryPaths.AddRange(Directory.EnumerateFiles(Path.Combine(ModuleDirectory, "Libraries", "Mac"), "*.dylib", SearchOption.TopDirectoryOnly)
+                .Where(IsNotPythonBinding));
             RuntimeLibraryPaths.AddRange(OneNamePerLibrary(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Mac"), "dylib"), Target.Logger));
             RuntimeLibraryPaths.AddRange(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Mac", "share"), "*"));
         }
         else if (Target.Platform == UnrealTargetPlatform.Linux)
         {
-            // The messages' Python bindings (*__rosidl_generator_py) link the libpython the prebuilt was built
-            // against, which only the engine whose Python matches provides (5.9 ships 3.13, the prebuilt 3.11).
-            // C++ never calls them, so they are not linked: then the module loads whatever the engine's Python.
             LibraryPaths.AddRange(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux"), "so")
-                .Where(LibraryPath => !Path.GetFileName(LibraryPath).Contains("__rosidl_generator_py")));
+                .Where(IsNotPythonBinding));
             RuntimeLibraryPaths.AddRange(OneNamePerLibrary(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux"), "so*"), Target.Logger));
             RuntimeLibraryPaths.AddRange(FindFilesInDirectory(Path.Combine(ModuleDirectory, "Libraries", "Linux", "share"), "*"));
         }
