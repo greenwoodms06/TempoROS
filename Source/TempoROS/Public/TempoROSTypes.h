@@ -195,7 +195,7 @@ struct FROSQOSProfile
 	{
 		bUseSharedMemory = true;
 		// Shared memory restricts other QOS options.
-		// https://github.com/ros2/rmw_cyclonedds/blob/humble/shared_memory_support.md#qos-settings
+		// https://github.com/ros2/rmw_cyclonedds/blob/jazzy/shared_memory_support.md#qos-settings
 		Liveliness = EROSQOSLiveliness::Automatic;
 		Deadline = 0.0;
 		Reliability = EROSQOSReliability::Reliable;
