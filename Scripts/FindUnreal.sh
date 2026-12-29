@@ -1,8 +1,12 @@
 #!/bin/bash
 
-# Finds the Unreal Engine installation path by parsing the .uproject file
-# and using Epic Games' engine registry, just like the Epic Games Launcher does.
-# Works on Windows, Mac, and Linux.
+# Prints the folder of the project's Unreal Engine (the one that holds Engine). Works on Windows, Mac, and Linux.
+# The .uproject's EngineAssociation says which engine that is:
+#   a version (5.9)    the first of these whose Build.version says that version: UE_ROOT, the Epic Games Launcher's
+#                      list, and on Windows the registry and the launcher's default folder. None: an error that
+#                      names all of them. On Linux there is only UE_ROOT.
+#   any other name     a custom build: on Windows the registry's entry for that name, else UE_ROOT as it is.
+# A UE_ROOT that is passed over, or could not be checked, is named in one line on stderr.
 
 set -e
 
@@ -49,27 +53,22 @@ FIND_UPROJECT_FILE() {
     echo "${UPROJECT_FILEs[0]}"
 }
 
-# Function to extract engine association from .uproject file
+# Prints the .uproject's EngineAssociation (empty when it has none). A file that can't be read is an error.
 EXTRACT_ENGINE_ASSOCIATION() {
-    local UPROJECT_FILE="$1"
-    
-    if [[ ! -f "$UPROJECT_FILE" ]]; then
-        echo "Error: .uproject file not found: $UPROJECT_FILE" >&2
+    local ENGINE_ASSOC
+    if ! ENGINE_ASSOC=$(jq -r '.EngineAssociation // ""' "$1"); then
+        echo "Error: could not read $1 (it must be JSON in UTF-8)" >&2
         exit 1
     fi
-    
-    # Parse JSON to extract EngineAssociation
-    # Handle both quoted strings and unquoted identifiers
-    local ENGINE_ASSOC=$(grep -o '"EngineAssociation"[[:space:]]*:[[:space:]]*"[^"]*"' "$UPROJECT_FILE" 2>/dev/null | \
-                        sed 's/.*"EngineAssociation"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
-    
-    if [[ -z "$ENGINE_ASSOC" ]]; then
-        echo "Error: No EngineAssociation found in $UPROJECT_FILE" >&2
-        echo "This project may be using a custom engine build or missing engine association." >&2
-        exit 1
+    echo "${ENGINE_ASSOC%$'\r'}"
+}
+
+# Prints the version (5.9) that an engine folder's Build.version states, or nothing when it is no engine's folder.
+ENGINE_VERSION() {
+    local BUILD_VERSION="$1/Engine/Build/Build.version"
+    if [[ -f "$BUILD_VERSION" ]]; then
+        jq -r '"\(.MajorVersion).\(.MinorVersion)"' "$BUILD_VERSION" 2>/dev/null | tr -d '\r'
     fi
-    
-    echo "$ENGINE_ASSOC"
 }
 
 # Function to get the Epic Games engine registry path based on OS
@@ -115,7 +114,7 @@ PARSE_LAUNCHER_INSTALLED() {
             .InstallationList[]?
             | select(.AppName == $ENGINE_ID)
             | .InstallLocation // empty
-        ' "$DAT_FILE" 2>/dev/null | head -1)
+        ' "$DAT_FILE" 2>/dev/null | tr -d '\r' | head -1)
     fi
     
     if [[ -n "$ENGINE_PATH" && -d "$ENGINE_PATH" ]]; then
@@ -126,26 +125,40 @@ PARSE_LAUNCHER_INSTALLED() {
     return 1
 }
 
-# Function to find engine installation path
-FIND_ENGINE_PATH() {
-    local ENGINE_ID="$1"
-    local REGISTRY_PATH=$(GET_REGISTRY_PATH)
-    
-    # If it's a version number (like 4.27, 5.1), convert to expected format
-    if [[ "$ENGINE_ID" =~ ^[0-9]+\.[0-9]+$ ]]; then
-        ENGINE_ID="UE_${ENGINE_ID}"
+# Prints a string value of the Windows registry (names ignore case, as there), or nothing.
+REGISTRY_VALUE() {
+    # The whole key is read, not one value with /v: Git Bash would turn /v into a path.
+    reg.exe query "$1" 2>/dev/null | tr -d '\r' | NAME="$2" awk '
+        BEGIN { START = "    " tolower(ENVIRON["NAME"]) "    reg_sz    " }
+        index(tolower($0), START) == 1 { print substr($0, length(START) + 1) }'
+}
+
+# Prints the engines this computer has for an EngineAssociation, one "<where it is listed>|<folder>" per line, in the
+# order to try them. A place that lists none has an empty folder.
+INSTALLED_ENGINES() {
+    local ENGINE_ASSOC="$1"
+    local IS_VERSION="$2"
+
+    if [[ "$OSTYPE" = "linux-gnu"* ]]; then
+        return 0
     fi
-    
-    # Try parsing LauncherInstalled.dat
-    if [[ -f "$REGISTRY_PATH" ]]; then
-        local ENGINE_PATH=$(PARSE_LAUNCHER_INSTALLED "$REGISTRY_PATH" "$ENGINE_ID")
-        if [[ $? -eq 0 ]]; then
-            echo "$ENGINE_PATH"
-            return 0
+
+    if [[ -n "$IS_VERSION" ]]; then
+        local LAUNCHER_LIST
+        LAUNCHER_LIST=$(GET_REGISTRY_PATH)
+        echo "the Epic Games Launcher's list|$(PARSE_LAUNCHER_INSTALLED "$LAUNCHER_LIST" "UE_$ENGINE_ASSOC")"
+    fi
+    if [[ "$OSTYPE" = "msys"* || "$OSTYPE" = "cygwin"* ]]; then
+        if [[ -n "$IS_VERSION" ]]; then
+            echo "the registry (HKLM)|$(REGISTRY_VALUE "HKLM\\SOFTWARE\\EpicGames\\Unreal Engine\\$ENGINE_ASSOC" InstalledDirectory)"
+        fi
+        if [[ -n "$ENGINE_ASSOC" ]]; then
+            echo "the registry (HKCU, Builds)|$(REGISTRY_VALUE 'HKCU\SOFTWARE\Epic Games\Unreal Engine\Builds' "$ENGINE_ASSOC")"
+        fi
+        if [[ -n "$IS_VERSION" ]]; then
+            echo "the launcher's default folder|${ProgramW6432:-$PROGRAMFILES}\\Epic Games\\UE_$ENGINE_ASSOC"
         fi
     fi
-    
-    return 1
 }
 
 # Function to validate engine installation
@@ -174,27 +187,60 @@ VALIDATE_ENGINE_PATH() {
 
 # Main execution
 main() {
-    local ENGINE_PATH
+    local UPROJECT_FILE ENGINE_ASSOCIATION INSTALLED
+    UPROJECT_FILE=$(FIND_UPROJECT_FILE)
+    ENGINE_ASSOCIATION=$(EXTRACT_ENGINE_ASSOCIATION "$UPROJECT_FILE")
 
-    # Check for explicit UE_ROOT environment variable
-    if [ -z "${UE_ROOT:-}" ]; then
-        if [[ "$OSTYPE" = "linux-gnu"* ]]; then
-            echo "UE_ROOT environment variable must be explicitly set on Linux" >&2
-            exit 1
-        fi
-
-        local UPROJECT_FILE
-        UPROJECT_FILE=$(FIND_UPROJECT_FILE)
-        local ENGINE_ASSOCIATION=$(EXTRACT_ENGINE_ASSOCIATION "$UPROJECT_FILE")
-        ENGINE_PATH=$(FIND_ENGINE_PATH "$ENGINE_ASSOCIATION")
-    else
-        ENGINE_PATH="$UE_ROOT"
+    if [[ -z "${UE_ROOT:-}" && "$OSTYPE" = "linux-gnu"* ]]; then
+        echo "UE_ROOT environment variable must be explicitly set on Linux" >&2
+        exit 1
     fi
 
-    if [[ $? -ne 0 || -z "$ENGINE_PATH" ]]; then
-      echo "Error: Could not find engine installation for: $ENGINE_ASSOCIATION" >&2
-      echo "Install it with the Epic Games Launcher, or set UE_ROOT to its folder (the one that holds Engine)" >&2
-      exit 1
+    local WANT=""
+    if [[ "$ENGINE_ASSOCIATION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        WANT="$ENGINE_ASSOCIATION"
+    fi
+    local PROJECT_NEEDS="${UPROJECT_FILE##*/} is for ${WANT:+Unreal }${ENGINE_ASSOCIATION:-an unnamed custom build}"
+
+    local ENGINE_PATH="" LOOKED_AT="" WHERE FOLDER GOT
+    local UE_ROOT_IS="not set"
+    if [[ -n "${UE_ROOT:-}" ]]; then
+        GOT=$(ENGINE_VERSION "$UE_ROOT")
+        UE_ROOT_IS="$UE_ROOT, ${GOT:+Unreal }${GOT:-not an engine folder}"
+        if [[ -n "$WANT" && "$GOT" = "$WANT" ]]; then
+            ENGINE_PATH="$UE_ROOT"
+        fi
+    fi
+
+    if [[ -z "$ENGINE_PATH" ]]; then
+        INSTALLED=$(INSTALLED_ENGINES "$ENGINE_ASSOCIATION" "$WANT")
+        while IFS='|' read -r WHERE FOLDER; do
+            [[ -n "$WHERE" ]] || continue
+            GOT=""
+            if [[ -n "$FOLDER" ]]; then
+                GOT=$(ENGINE_VERSION "$FOLDER")
+            fi
+            if [[ -n "$GOT" && ( -z "$WANT" || "$GOT" = "$WANT" ) ]]; then
+                ENGINE_PATH="$FOLDER"
+                if [[ -n "${UE_ROOT:-}" ]]; then
+                    echo "UE_ROOT ($UE_ROOT_IS) is passed over: $PROJECT_NEEDS. Using $FOLDER, from $WHERE" >&2
+                fi
+                break
+            fi
+            LOOKED_AT+="  $WHERE: ${FOLDER:-none}${FOLDER:+, ${GOT:+Unreal }${GOT:-not an engine folder}}"$'\n'
+        done <<< "$INSTALLED"
+    fi
+
+    if [[ -z "$ENGINE_PATH" && -z "$WANT" && -n "${UE_ROOT:-}" ]]; then
+        ENGINE_PATH="$UE_ROOT"
+        echo "Using UE_ROOT ($UE_ROOT_IS): $PROJECT_NEEDS, so its version could not be checked" >&2
+    fi
+
+    if [[ -z "$ENGINE_PATH" ]]; then
+        echo "Error: Could not find the project's engine: $PROJECT_NEEDS. Looked at:" >&2
+        printf '  UE_ROOT: %s\n%s' "$UE_ROOT_IS" "$LOOKED_AT" >&2
+        echo "Install it with the Epic Games Launcher, or set UE_ROOT to its folder (the one that holds Engine)" >&2
+        exit 1
     fi
     
     if ! VALIDATE_ENGINE_PATH "$ENGINE_PATH"; then

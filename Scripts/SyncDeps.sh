@@ -99,7 +99,7 @@ SYNC_THIRD_PARTY_DEPS () {
   THIRD_PARTY_DIR=$(dirname "$MANIFEST_FILE")
 
   if ! jq -e --arg unreal_version "$UNREAL_VERSION" 'has($unreal_version)' < "$MANIFEST_FILE" > /dev/null; then
-    echo "Error: TempoROS does not support Unreal Engine release $UNREAL_VERSION (the engine at $UE_ROOT: UE_ROOT, or else the Epic Games Launcher, names it)"
+    echo "Error: TempoROS does not support Unreal Engine release $UNREAL_VERSION (the engine at $UE_ROOT, found by Scripts/FindUnreal.sh)"
     SUPPORTED_RELEASES=$(jq -r 'keys | join(", ")' "$MANIFEST_FILE")
     echo "Supported Unreal Engine releases are: $SUPPORTED_RELEASES"
     echo "Please install a supported Unreal Engine release and try again"

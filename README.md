@@ -39,7 +39,7 @@ Have a question? Find us on [![Discord](https://img.shields.io/badge/Discord-Joi
   - `jq`: (Use Administrator Git Bash) `curl -L -o /usr/bin/jq.exe https://github.com/jqlang/jq/releases/latest/download/jq-win64.exe`
 
 ## Environment Variables
-- `UE_ROOT`: On Linux only must be set to your Unreal Engine installation directory (the folder containing `Engine`). On Mac and Windows, TempoROS will attempt to automatically find Unreal via your uproject file, but you can still set this to override it.
+- `UE_ROOT`: Your Unreal Engine installation directory (the folder containing `Engine`). Must be set on Linux. On Mac and Windows it is optional: without it TempoROS finds the engine that your uproject file's `EngineAssociation` names, in the Epic Games Launcher's list and, on Windows, in the registry and the launcher's default folder. The engine must be of the version the uproject names: a `UE_ROOT` of another version is passed over, with a line that says so, when the right engine is found elsewhere, and is an error when it is not. If the uproject names a custom build instead of a version, the registry's entry for that name is used (Windows), else `UE_ROOT` as it is.
 
 ## Quick Start
 ### Standalone Setup
